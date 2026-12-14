@@ -1,0 +1,27 @@
+# Gradle & Android
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+captures/
+.navigation/
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+
+# Generated Rust native libs
+app/src/main/jniLibs/
+
+# Rust
+rust-engine/target/
+**/*.rs.bk
+
+# OS / Misc
+.DS_Store
+Thumbs.db
