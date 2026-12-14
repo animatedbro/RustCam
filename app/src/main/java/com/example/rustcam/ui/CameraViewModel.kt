@@ -6,9 +6,10 @@ import android.graphics.Bitmap
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
-import android.os.StatFs
 import android.os.Environment
+import android.os.StatFs
 import android.view.Surface
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.rustcam.camera.AudioController
@@ -25,7 +26,10 @@ import com.example.rustcam.model.LensInfo
 import com.example.rustcam.model.LensRole
 import com.example.rustcam.model.ProManualState
 import com.example.rustcam.model.QrScanResult
+import com.example.rustcam.model.ShutterHoldAction
+import com.example.rustcam.model.ThermalLevel
 import com.example.rustcam.model.ThermalPolicy
+import com.example.rustcam.model.VolumeButtonAction
 import com.example.rustcam.sensors.MotionState
 import com.example.rustcam.sensors.SensorMonitor
 import kotlinx.coroutines.Dispatchers
@@ -38,9 +42,15 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+@Immutable
 data class CameraUiState(
     val capabilities: DeviceCameraCapabilities? = null,
-    val availableModes: List<CameraMode> = listOf(CameraMode.PHOTO, CameraMode.VIDEO),
+    val availableModes: List<CameraMode> = listOf(
+        CameraMode.NIGHT,
+        CameraMode.VIDEO,
+        CameraMode.PHOTO,
+        CameraMode.PORTRAIT
+    ),
     val currentMode: CameraMode = CameraMode.PHOTO,
     val activeLens: LensInfo? = null,
     val useFrontCamera: Boolean = false,
@@ -48,10 +58,7 @@ data class CameraUiState(
     val settings: CameraSettings = CameraSettings(),
     val proState: ProManualState = ProManualState(),
     val thermalPolicy: ThermalPolicy = ThermalPolicy(),
-    val motionState: MotionState = MotionState(),
     val focusReticle: FocusReticleState = FocusReticleState(),
-    val histogram: IntArray = IntArray(256),
-    val overlayBitmap: Bitmap? = null,
     val qrResult: QrScanResult? = null,
     val showDirtyLensBanner: Boolean = false,
     val dirtyLensDismissed: Boolean = false,
@@ -63,7 +70,25 @@ data class CameraUiState(
     val estimatedStorageMinutes: Long = 0L,
     val lastSavedUri: Uri? = null,
     val errorBanner: String? = null
-)
+) {
+    /**
+     * Only display a thermal warning when it is actually relevant to the current mode
+     * (e.g. SEVERE/CRITICAL throttling, or MODERATE when Pro/Macro overlays are active).
+     */
+    val visibleThermalWarning: String?
+        get() {
+            val msg = thermalPolicy.warningMessage ?: return null
+            return when (thermalPolicy.level) {
+                ThermalLevel.SEVERE, ThermalLevel.CRITICAL -> msg
+                ThermalLevel.MODERATE -> {
+                    val usingOverlays = (currentMode == CameraMode.PRO && (proState.showPeaking || proState.showZebra)) ||
+                        currentMode == CameraMode.MACRO
+                    if (usingOverlays) msg else null
+                }
+                else -> null
+            }
+        }
+}
 
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -76,10 +101,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
 
+    // Decoupled high-frequency streams so sensor/histogram/overlay ticks never recompose CameraScreen
+    private val _motionState = MutableStateFlow(MotionState())
+    val motionState: StateFlow<MotionState> = _motionState.asStateFlow()
+
+    private val _histogram = MutableStateFlow(IntArray(256))
+    val histogram: StateFlow<IntArray> = _histogram.asStateFlow()
+
+    private val _overlayFrame = MutableStateFlow<Pair<Bitmap?, Long>>(null to 0L)
+    val overlayFrame: StateFlow<Pair<Bitmap?, Long>> = _overlayFrame.asStateFlow()
+
+    private val _capturePulseTick = MutableStateFlow(0L)
+    val capturePulseTick: StateFlow<Long> = _capturePulseTick.asStateFlow()
+
+    private val _switchingCamera = MutableStateFlow(false)
+    val switchingCamera: StateFlow<Boolean> = _switchingCamera.asStateFlow()
+    private var switchVeilJob: Job? = null
+
     private var primarySurface: Surface? = null
     private var secondarySurface: Surface? = null
     private var recordingTimerJob: Job? = null
     private var countdownJob: Job? = null
+    private var burstJob: Job? = null
 
     private val controller = Camera2Controller(
         context = application,
@@ -88,11 +131,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         scope = viewModelScope,
         callbacks = object : Camera2Controller.Callbacks {
             override fun onHistogramUpdated(bins: IntArray) {
-                _uiState.value = _uiState.value.copy(histogram = bins.copyOf())
+                _histogram.value = bins.copyOf()
             }
 
             override fun onOverlayBitmapUpdated(bitmap: Bitmap) {
-                _uiState.value = _uiState.value.copy(overlayBitmap = bitmap)
+                _overlayFrame.value = bitmap to (_overlayFrame.value.second + 1L)
             }
 
             override fun onQrDetected(result: QrScanResult?) {
@@ -125,6 +168,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
             override fun onMediaSaved(uri: Uri) {
                 _uiState.value = _uiState.value.copy(lastSavedUri = uri)
+                _capturePulseTick.value = _capturePulseTick.value + 1L
             }
 
             override fun onError(message: String) {
@@ -179,7 +223,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             sensorMonitor.motion.collectLatest { motion ->
-                _uiState.value = _uiState.value.copy(motionState = motion)
+                _motionState.value = motion
                 controller.updateMotionState(motion.isTripodStable)
             }
         }
@@ -203,11 +247,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         reopenActiveCamera()
     }
 
+    private fun triggerSwitchVeil(durationMs: Long = 220L) {
+        switchVeilJob?.cancel()
+        _switchingCamera.value = true
+        switchVeilJob = viewModelScope.launch {
+            delay(durationMs)
+            _switchingCamera.value = false
+        }
+    }
+
     fun selectMode(mode: CameraMode) {
-        if (_uiState.value.isRecording) return
+        if (_uiState.value.isRecording || _uiState.value.currentMode == mode) return
+        triggerSwitchVeil(180L)
+        _overlayFrame.value = null to (_overlayFrame.value.second + 1L)
         _uiState.value = _uiState.value.copy(
             currentMode = mode,
-            overlayBitmap = null,
             qrResult = null
         )
         viewModelScope.launch {
@@ -218,12 +272,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleFrontBackCamera() {
         if (_uiState.value.isRecording) return
+        triggerSwitchVeil(240L)
         _uiState.value = _uiState.value.copy(useFrontCamera = !_uiState.value.useFrontCamera)
         reopenActiveCamera()
     }
 
     fun selectLens(lens: LensInfo) {
-        if (_uiState.value.isRecording) return
+        if (_uiState.value.isRecording || _uiState.value.activeLens?.cameraId == lens.cameraId) return
+        triggerSwitchVeil(180L)
         _uiState.value = _uiState.value.copy(
             activeLens = lens,
             useFrontCamera = lens.isFront,
@@ -249,6 +305,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun tapToFocus(normX: Float, normY: Float, lockAeAf: Boolean) {
+        if (_uiState.value.settings.tapToCapture && !lockAeAf && _uiState.value.currentMode == CameraMode.PHOTO) {
+            onShutterPressed()
+            return
+        }
         _uiState.value = _uiState.value.copy(
             focusReticle = FocusReticleState(
                 normX = normX,
@@ -261,8 +321,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.tapToFocus(normX, normY, lockAeAf)
     }
 
+    fun handleVolumeKey(isUp: Boolean): Boolean {
+        return when (_uiState.value.settings.volumeButtonAction) {
+            VolumeButtonAction.SHUTTER -> {
+                onShutterPressed()
+                true
+            }
+            VolumeButtonAction.ZOOM -> {
+                val delta = if (isUp) 0.5f else -0.5f
+                setZoom(_uiState.value.zoomRatio + delta)
+                true
+            }
+            VolumeButtonAction.VOLUME -> false
+        }
+    }
+
     fun updateSettings(transform: (CameraSettings) -> CameraSettings) {
         viewModelScope.launch { settingsRepo.update(transform) }
+    }
+
+    fun resetSettingsToDefaults() {
+        viewModelScope.launch { settingsRepo.resetDefaults() }
     }
 
     fun updateProState(transform: (ProManualState) -> ProManualState) {
@@ -281,6 +360,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissError() {
         _uiState.value = _uiState.value.copy(errorBanner = null)
+    }
+
+    fun onShutterLongPressStart() {
+        if (_uiState.value.currentMode != CameraMode.PHOTO) return
+        when (_uiState.value.settings.shutterHoldAction) {
+            ShutterHoldAction.BURST_PHOTOS -> {
+                burstJob?.cancel()
+                burstJob = viewModelScope.launch {
+                    repeat(15) {
+                        controller.capturePhoto(resolveLastLocation())
+                        delay(180L)
+                    }
+                }
+            }
+            ShutterHoldAction.RECORD_VIDEO -> {
+                selectMode(CameraMode.VIDEO)
+                controller.startVideoRecording()
+            }
+        }
+    }
+
+    fun onShutterLongPressEnd() {
+        burstJob?.cancel()
+        burstJob = null
     }
 
     fun onShutterPressed() {
@@ -347,17 +450,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun buildAvailableModes(caps: DeviceCameraCapabilities): List<CameraMode> {
         val list = mutableListOf(
+            CameraMode.NIGHT,
+            CameraMode.VIDEO,
             CameraMode.PHOTO,
             CameraMode.PORTRAIT,
-            CameraMode.NIGHT
+            CameraMode.PRO,
+            CameraMode.PANO,
+            CameraMode.MACRO,
+            CameraMode.TIMELAPSE,
+            CameraMode.LONG_EXPOSURE,
+            CameraMode.TILT_SHIFT
         )
+        if (caps.slomoFpsOptions.isNotEmpty()) list += CameraMode.SLOMO
         if (caps.hasUltrawide) list += CameraMode.ULTRAWIDE
         if (caps.hasTelephoto) list += CameraMode.TELESCOPE
-        list += CameraMode.MACRO
-        list += CameraMode.PRO
-        list += CameraMode.VIDEO
-        if (caps.slomoFpsOptions.isNotEmpty()) list += CameraMode.SLOMO
-        list += CameraMode.TIMELAPSE
         if (caps.hasDualView) list += CameraMode.DUAL_VIEW
         return list
     }
@@ -388,7 +494,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return runCatching {
             val stat = StatFs(Environment.getExternalStorageDirectory().path)
             val availBytes = stat.availableBytes
-            // ~45 Mbps average for 4K -> ~337 MB/min
             (availBytes / (337L * 1024L * 1024L)).coerceAtLeast(0L)
         }.getOrDefault(60L)
     }

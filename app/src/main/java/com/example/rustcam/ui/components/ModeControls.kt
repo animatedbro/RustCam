@@ -1,10 +1,32 @@
 package com.example.rustcam.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.rustcam.sensors.MotionState
+import com.example.rustcam.ui.theme.MotionTokens
+import com.example.rustcam.ui.theme.rememberMotionRotation
+import com.example.rustcam.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,162 +43,556 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashAuto
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.HdrAuto
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShutterSpeed
 import androidx.compose.material.icons.filled.VideoStable
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.rustcam.model.AspectRatioMode
 import com.example.rustcam.model.CameraMode
 import com.example.rustcam.model.CameraSettings
 import com.example.rustcam.model.DualViewLayout
 import com.example.rustcam.model.FlashMode
+import com.example.rustcam.model.GridType
 import com.example.rustcam.model.LensInfo
 import com.example.rustcam.model.LensRole
+import com.example.rustcam.model.PhotoFilter
 import com.example.rustcam.model.ProManualState
 import com.example.rustcam.model.VideoProfileOption
+
+private val AccentYellow = Color(0xFFFFC107)
 
 @Composable
 fun TopControlBar(
     mode: CameraMode,
     settings: CameraSettings,
-    iconRotation: Float,
+    motionStateFlow: StateFlow<MotionState>,
     isRecording: Boolean,
     recordingElapsedSec: Long,
     estimatedMinutes: Long,
-    onCycleFlash: () -> Unit,
+    showFlashBar: Boolean,
+    showQuickDrawer: Boolean,
+    showVideoBar: Boolean,
+    onToggleFlashBar: () -> Unit,
+    onToggleAutoHdr: () -> Unit,
+    onToggleQr: () -> Unit,
     onToggleUltraSteady: () -> Unit,
-    onOpenVideoQualitySheet: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onToggleAiHighlight: () -> Unit,
+    onToggleVideoBar: () -> Unit,
+    onToggleQuickDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isVideoFamily = mode == CameraMode.VIDEO || mode == CameraMode.SLOMO || mode == CameraMode.TIMELAPSE
+    val motion by motionStateFlow.collectAsStateWithLifecycle()
+    val smoothRotation by rememberMotionRotation(motion.iconRotationDegrees)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.45f))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(Color.Black)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        // TOP-LEFT: Flash / Torch control (always visible & usable)
-        IconButton(onClick = onCycleFlash) {
+        // TOP-LEFT: Flash / Torch icon
+        IconButton(onClick = onToggleFlashBar) {
             val icon = when (settings.lastFlashMode) {
                 FlashMode.OFF -> Icons.Default.FlashOff
                 FlashMode.AUTO -> Icons.Default.FlashAuto
                 FlashMode.ON -> Icons.Default.FlashOn
                 FlashMode.TORCH -> Icons.Default.Highlight
             }
-            val tint = if (settings.lastFlashMode == FlashMode.OFF) Color.White else Color(0xFFFFC107)
+            val tint = if (showFlashBar || settings.lastFlashMode != FlashMode.OFF) AccentYellow else Color.White
             Icon(
                 imageVector = icon,
-                contentDescription = "Flash ${settings.lastFlashMode.label}",
+                contentDescription = "Flash",
                 tint = tint,
-                modifier = Modifier.rotate(iconRotation)
+                modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
             )
         }
 
         if (isRecording) {
-            Surface(color = Color(0xCCFF3B30), shape = RoundedCornerShape(16.dp)) {
-                Text(
-                    text = "${formatSeconds(recordingElapsedSec)}  •  ~${estimatedMinutes}m left",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+            val pulse = rememberInfiniteTransition(label = "recPulse")
+            val dotAlpha by pulse.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.25f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(650),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "recDotAlpha"
+            )
+            Surface(color = Color(0xCC1E1E22), shape = RoundedCornerShape(16.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .graphicsLayer { alpha = dotAlpha }
+                            .clip(CircleShape)
+                            .background(Color(0xFFFF3B30))
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = "${formatSeconds(recordingElapsedSec)}  •  ~${estimatedMinutes}m",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         } else if (isVideoFamily) {
+            // Video Top Bar: Ultra Steady | AI Highlight | 1080p 60
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // ULTRA STEADY toggle in top bar for all video modes
-                Surface(
-                    color = if (settings.ultraSteady) Color(0xFFFFC107) else Color.White.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.clickable(onClick = onToggleUltraSteady)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VideoStable,
-                            contentDescription = "Ultra Steady",
-                            tint = if (settings.ultraSteady) Color.Black else Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (settings.ultraSteady) "Steady ON" else "Steady",
-                            color = if (settings.ultraSteady) Color.Black else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                IconButton(onClick = onToggleUltraSteady) {
+                    Icon(
+                        imageVector = Icons.Default.VideoStable,
+                        contentDescription = "Ultra Steady",
+                        tint = if (settings.ultraSteady) AccentYellow else Color.White,
+                        modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
+                    )
                 }
-
-                // Video resolution / FPS pill
-                Surface(
-                    color = Color.White.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.clickable(onClick = onOpenVideoQualitySheet)
+                IconButton(onClick = onToggleAiHighlight) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "AI Highlight",
+                        tint = if (settings.aiHighlightVideo) AccentYellow else Color.White,
+                        modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .border(1.3.dp, if (showVideoBar) AccentYellow else Color.White, RoundedCornerShape(6.dp))
+                        .clickable(onClick = onToggleVideoBar)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     val label = when (mode) {
                         CameraMode.SLOMO -> "${settings.slomoFps}fps"
-                        CameraMode.TIMELAPSE -> "${settings.lastVideoResolution.label} • ${settings.timelapseIntervalSec}s"
-                        else -> "${settings.lastVideoResolution.label} ${settings.lastVideoFps.fps}"
+                        CameraMode.TIMELAPSE -> "${settings.lastVideoResolution.label} ${settings.timelapseIntervalSec}s"
+                        else -> "${settings.lastVideoResolution.label}\n${settings.lastVideoFps.fps}"
                     }
                     Text(
                         text = label,
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        color = if (showVideoBar) AccentYellow else Color.White,
+                        fontSize = 10.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
         } else {
-            Text(
-                text = mode.label.uppercase(),
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp
-            )
+            // Photo Top Bar: Auto HDR | QR Scanner
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                IconButton(onClick = onToggleAutoHdr) {
+                    Icon(
+                        imageVector = Icons.Default.HdrAuto,
+                        contentDescription = "Auto HDR",
+                        tint = if (settings.autoHdr) AccentYellow else Color.White,
+                        modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
+                    )
+                }
+                IconButton(onClick = onToggleQr) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = "QR Scanner",
+                        tint = if (settings.qrScanningEnabled) AccentYellow else Color.White,
+                        modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
+                    )
+                }
+            }
         }
 
-        IconButton(onClick = onOpenSettings, enabled = !isRecording) {
+        // TOP-RIGHT: Hamburger / Close Drawer button
+        IconButton(onClick = onToggleQuickDrawer, enabled = !isRecording) {
             Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Settings",
+                imageVector = if (showQuickDrawer) Icons.Default.Close else Icons.Default.Menu,
+                contentDescription = "Menu",
                 tint = Color.White,
-                modifier = Modifier.rotate(iconRotation)
+                modifier = Modifier.graphicsLayer { rotationZ = smoothRotation }
             )
+        }
+    }
+}
+
+@Composable
+fun FlashInlineDrawer(
+    currentFlash: FlashMode,
+    isVideo: Boolean,
+    isFront: Boolean,
+    onSelect: (FlashMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val options = if (isVideo) {
+        listOf(FlashMode.OFF, FlashMode.TORCH)
+    } else if (isFront) {
+        listOf(FlashMode.OFF, FlashMode.AUTO, FlashMode.TORCH)
+    } else {
+        listOf(FlashMode.OFF, FlashMode.ON, FlashMode.AUTO, FlashMode.TORCH)
+    }
+
+    Surface(
+        color = Color(0xEB141416),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+        ) {
+            options.forEach { fm ->
+                val selected = fm == currentFlash
+                Text(
+                    text = if (isFront && fm == FlashMode.AUTO) "Fill light: Auto" else fm.label,
+                    color = if (selected) AccentYellow else Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clickable {
+                            onSelect(fm)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickSettingsDrawer(
+    settings: CameraSettings,
+    onUpdateSettings: ((CameraSettings) -> CameraSettings) -> Unit,
+    onOpenFullSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF20D0D0F))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        // Row 1: Aspect Ratio (1:1 | 4:3 | 16:9 | Full)
+        Surface(
+            color = Color(0xFF1C1C1F),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.padding(vertical = 12.dp)
+            ) {
+                AspectRatioMode.entries.forEach { ar ->
+                    val selected = settings.aspectRatio == ar
+                    Text(
+                        text = ar.label,
+                        color = if (selected) AccentYellow else Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clickable { onUpdateSettings { it.copy(aspectRatio = ar) } }
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        // Row 2: Timer (Off | 3 s | 10 s)
+        Surface(
+            color = Color(0xFF1C1C1F),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.padding(vertical = 12.dp)
+            ) {
+                listOf(0, 3, 10).forEach { sec ->
+                    val selected = settings.timerSeconds == sec
+                    val label = if (sec == 0) "Timer: Off" else if (selected) "Timer: ${sec}s" else "${sec} s"
+                    Text(
+                        text = label,
+                        color = if (selected) AccentYellow else Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clickable { onUpdateSettings { it.copy(timerSeconds = sec) } }
+                            .padding(horizontal = 12.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+
+        // Row 3: Quick Tiles (Hi-res | Auto HDR | Grid | Settings)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DrawerTile(
+                icon = Icons.Default.HighQuality,
+                label = "Hi-res",
+                active = settings.highResPhoto,
+                onClick = { onUpdateSettings { it.copy(highResPhoto = !it.highResPhoto) } },
+                modifier = Modifier.weight(1f)
+            )
+            DrawerTile(
+                icon = Icons.Default.HdrAuto,
+                label = "Auto HDR",
+                active = settings.autoHdr,
+                onClick = { onUpdateSettings { it.copy(autoHdr = !it.autoHdr) } },
+                modifier = Modifier.weight(1f)
+            )
+            DrawerTile(
+                icon = Icons.Default.GridOn,
+                label = "Grid",
+                active = settings.gridType != GridType.OFF,
+                onClick = {
+                    val next = if (settings.gridType == GridType.OFF) GridType.GRID_3X3 else GridType.OFF
+                    onUpdateSettings { it.copy(gridType = next) }
+                },
+                modifier = Modifier.weight(1f)
+            )
+            DrawerTile(
+                icon = Icons.Default.Settings,
+                label = "Settings",
+                active = false,
+                onClick = {
+                    onDismiss()
+                    onOpenFullSettings()
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (active) AccentYellow else Color(0xFF1C1C1F))
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) Color.Black else Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            color = if (active) AccentYellow else Color.White.copy(alpha = 0.85f),
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
+fun VideoQualityInlineDrawer(
+    settings: CameraSettings,
+    profiles: List<VideoProfileOption>,
+    onUpdateSettings: ((CameraSettings) -> CameraSettings) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xEB121214))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Surface(
+            color = Color(0xFF1E1E22),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.padding(vertical = 10.dp)
+            ) {
+                profiles.map { it.resolution }.distinct().forEach { res ->
+                    val selected = settings.lastVideoResolution == res
+                    Text(
+                        text = res.label,
+                        color = if (selected) AccentYellow else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clickable {
+                                onUpdateSettings { it.copy(lastVideoResolution = res) }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+        Surface(
+            color = Color(0xFF1E1E22),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier.padding(vertical = 10.dp)
+            ) {
+                val optionsForRes = profiles.filter { it.resolution == settings.lastVideoResolution }
+                optionsForRes.forEach { opt ->
+                    val selected = settings.lastVideoFps == opt.fps
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "${opt.fps.fps}fps",
+                            color = when {
+                                !opt.supported -> Color.Gray
+                                selected -> AccentYellow
+                                else -> Color.White
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clickable(enabled = opt.supported) {
+                                    onUpdateSettings { it.copy(lastVideoFps = opt.fps) }
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                        if (!opt.supported) {
+                            Text("N/A", color = Color.Gray, fontSize = 9.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FilterStrip(
+    activeFilter: PhotoFilter,
+    onSelectFilter: (PhotoFilter) -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.72f))
+    ) {
+        items(PhotoFilter.entries) { filter ->
+            val selected = filter == activeFilter
+            val cardScale by animateFloatAsState(
+                targetValue = if (selected) 1.06f else 1f,
+                animationSpec = MotionTokens.TactileBounceSpring,
+                label = "filterScale"
+            )
+            val borderColor by animateColorAsState(
+                targetValue = if (selected) AccentYellow else Color.White.copy(alpha = 0.2f),
+                animationSpec = tween(MotionTokens.FastMs),
+                label = "filterBorder"
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = cardScale
+                        scaleY = cardScale
+                    }
+                    .clickable { onSelectFilter(filter) }
+            ) {
+                Box(
+                    contentAlignment = Alignment.BottomCenter,
+                    modifier = Modifier
+                        .size(width = 58.dp, height = 52.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF28282E))
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = borderColor,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                ) {
+                    if (filter.tag != null) {
+                        Text(
+                            text = filter.tag,
+                            color = Color.Black,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(AccentYellow)
+                                .padding(vertical = 1.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = filter.label,
+                    color = if (selected) AccentYellow else Color.White,
+                    fontSize = 10.sp
+                )
+            }
         }
     }
 }
@@ -192,63 +608,119 @@ fun ZoomChipsRow(
     val uw = rearLenses.firstOrNull { it.role == LensRole.ULTRAWIDE }
     val main = rearLenses.firstOrNull { it.role == LensRole.MAIN }
     val tele = rearLenses.firstOrNull { it.role == LensRole.TELEPHOTO }
+    var showZoomDial by remember { mutableStateOf(false) }
 
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        if (uw != null) {
-            ZoomChip(
-                text = "0.6x",
-                selected = activeLens?.cameraId == uw.cameraId,
-                onClick = { onSelectLens(uw) }
-            )
-        }
-        if (main != null) {
-            ZoomChip(
-                text = if (activeLens?.cameraId == main.cameraId && zoomRatio > 1.05f && zoomRatio < 1.95f) {
-                    "${"%.1f".format(zoomRatio)}x"
-                } else "1x",
-                selected = activeLens?.cameraId == main.cameraId && zoomRatio < 1.95f,
-                onClick = {
-                    if (activeLens?.cameraId != main.cameraId) onSelectLens(main)
-                    onSetZoomRatio(1.0f)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val reduced = rememberReducedMotion()
+        AnimatedVisibility(
+            visible = showZoomDial && activeLens != null,
+            enter = MotionTokens.bottomPanelEnter(reduced),
+            exit = MotionTokens.bottomPanelExit(reduced)
+        ) {
+            if (activeLens != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp, vertical = 4.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Text("${"%.1f".format(zoomRatio)}x", color = AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                Slider(
+                    value = zoomRatio.coerceIn(activeLens.minZoomRatio, activeLens.maxZoomRatio.coerceAtMost(10f)),
+                    valueRange = activeLens.minZoomRatio..activeLens.maxZoomRatio.coerceAtMost(10f),
+                    onValueChange = onSetZoomRatio,
+                    modifier = Modifier.width(180.dp)
+                )
+                IconButton(onClick = { showZoomDial = false }, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Zoom", tint = Color.White, modifier = Modifier.size(14.dp))
                 }
-            )
-            ZoomChip(
-                text = "2x",
-                selected = activeLens?.cameraId == main.cameraId && zoomRatio >= 1.95f,
-                onClick = {
-                    if (activeLens?.cameraId != main.cameraId) onSelectLens(main)
-                    onSetZoomRatio(2.0f)
-                }
-            )
+            }
+            }
         }
-        if (tele != null) {
-            ZoomChip(
-                text = "3x",
-                selected = activeLens?.cameraId == tele.cameraId,
-                onClick = { onSelectLens(tele) }
-            )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { _, dragAmount ->
+                        if (kotlin.math.abs(dragAmount) > 6f) showZoomDial = true
+                    }
+                }
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+        ) {
+            if (uw != null) {
+                ZoomChip(
+                    text = "0.6",
+                    selected = activeLens?.cameraId == uw.cameraId,
+                    onClick = { onSelectLens(uw) }
+                )
+            }
+            if (main != null) {
+                ZoomChip(
+                    text = if (activeLens?.cameraId == main.cameraId && zoomRatio > 1.05f && zoomRatio < 1.95f) {
+                        "${"%.1f".format(zoomRatio)}x"
+                    } else "1x",
+                    selected = activeLens?.cameraId == main.cameraId && zoomRatio < 1.95f,
+                    onClick = {
+                        if (activeLens?.cameraId != main.cameraId) onSelectLens(main)
+                        onSetZoomRatio(1.0f)
+                    }
+                )
+                ZoomChip(
+                    text = "2",
+                    selected = activeLens?.cameraId == main.cameraId && zoomRatio >= 1.95f,
+                    onClick = {
+                        if (activeLens?.cameraId != main.cameraId) onSelectLens(main)
+                        onSetZoomRatio(2.0f)
+                    }
+                )
+            }
+            if (tele != null) {
+                ZoomChip(
+                    text = "3",
+                    selected = activeLens?.cameraId == tele.cameraId,
+                    onClick = { onSelectLens(tele) }
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun ZoomChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) Color(0xFF2B2B2F) else Color.Transparent,
+        animationSpec = tween(MotionTokens.FastMs),
+        label = "zoomChipBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) AccentYellow else Color.White,
+        animationSpec = tween(MotionTokens.FastMs),
+        label = "zoomChipText"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.08f else 1f,
+        animationSpec = MotionTokens.TactileBounceSpring,
+        label = "zoomChipScale"
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
-            .background(if (selected) Color(0xFFFFC107) else Color.White.copy(alpha = 0.14f))
+            .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
         Text(
             text = text,
-            color = if (selected) Color.Black else Color.White,
+            color = textColor,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
@@ -268,17 +740,25 @@ fun ModeSpecificPanel(
 ) {
     when (mode) {
         CameraMode.PORTRAIT -> {
-            Column(
+            val fStop = 1.4f + (1f - settings.portraitBlurStrength) * 6.6f
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                val fStop = 1.4f + (1f - settings.portraitBlurStrength) * 6.6f
-                Text("Aperture f/${"%.1f".format(fStop)}", color = Color(0xFFFFC107), fontSize = 11.sp)
+                Text(
+                    text = "f${"%.1f".format(fStop)}",
+                    color = AccentYellow,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.width(44.dp)
+                )
                 Slider(
                     value = settings.portraitBlurStrength,
-                    onValueChange = { v -> onUpdateSettings { it.copy(portraitBlurStrength = v) } }
+                    onValueChange = { v -> onUpdateSettings { it.copy(portraitBlurStrength = v) } },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -330,11 +810,7 @@ fun ModeSpecificPanel(
                     .background(Color.Black.copy(alpha = 0.55f))
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Text(
-                    text = "Macro Focus Distance (Peaking ON)",
-                    color = Color(0xFF00E5FF),
-                    fontSize = 11.sp
-                )
+                Text("Macro Focus Distance (Peaking ON)", color = Color(0xFF00E5FF), fontSize = 11.sp)
                 Slider(
                     value = proState.focusDistanceDiopters.coerceIn(0f, maxDiopters),
                     valueRange = 0f..maxDiopters,
@@ -355,15 +831,17 @@ private fun ProControlDeck(
     onUpdatePro: ((ProManualState) -> ProManualState) -> Unit,
     onSelectLens: (LensInfo) -> Unit
 ) {
+    var activeTab by remember { mutableStateOf("ISO") }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.65f))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .background(Color.Black.copy(alpha = 0.7f))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
         if (proAssistance) {
             Text(
-                text = "Hint: Keep ISO low (100-400) for clean shadows; enable Zebra to guard highlights.",
+                text = "Hint: Tap ISO, Shutter, Focus, or WB below to tune; tap again to reset Auto.",
                 color = Color(0xFF00E5FF),
                 fontSize = 10.sp,
                 modifier = Modifier.padding(bottom = 4.dp)
@@ -374,7 +852,7 @@ private fun ProControlDeck(
                 FilterChip(
                     selected = activeLens?.cameraId == lens.cameraId,
                     onClick = { onSelectLens(lens) },
-                    label = { Text("${lens.role.label} (${lens.cameraId})") }
+                    label = { Text(lens.role.label) }
                 )
             }
             if (activeLens?.supportsRaw == true) {
@@ -409,98 +887,251 @@ private fun ProControlDeck(
             }
         }
 
-        // ISO & WB quick sliders
         val minIso = activeLens?.isoRange?.lower ?: 100
         val maxIso = (activeLens?.isoRange?.upper ?: 3200).coerceAtMost(6400)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = if (proState.isoAuto) "ISO AUTO" else "ISO ${proState.iso}",
-                color = Color.White,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .width(74.dp)
-                    .clickable { onUpdatePro { it.copy(isoAuto = !it.isoAuto) } }
-            )
-            Slider(
+        when (activeTab) {
+            "ISO" -> Slider(
                 value = proState.iso.toFloat().coerceIn(minIso.toFloat(), maxIso.toFloat()),
                 valueRange = minIso.toFloat()..maxIso.toFloat(),
-                onValueChange = { v -> onUpdatePro { it.copy(isoAuto = false, iso = v.toInt()) } },
-                modifier = Modifier.weight(1f)
+                onValueChange = { v -> onUpdatePro { it.copy(isoAuto = false, iso = v.toInt()) } }
             )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = if (proState.wbAuto) "WB AUTO" else "${proState.wbKelvin}K",
-                color = Color.White,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .width(74.dp)
-                    .clickable { onUpdatePro { it.copy(wbAuto = !it.wbAuto) } }
-            )
-            Slider(
+            "WB" -> Slider(
                 value = proState.wbKelvin.toFloat(),
                 valueRange = 2500f..8000f,
-                onValueChange = { v -> onUpdatePro { it.copy(wbAuto = false, wbKelvin = v.toInt()) } },
-                modifier = Modifier.weight(1f)
+                onValueChange = { v -> onUpdatePro { it.copy(wbAuto = false, wbKelvin = v.toInt()) } }
+            )
+            "Focus" -> {
+                val maxD = activeLens?.minFocusDistanceDiopters?.coerceAtLeast(1f) ?: 10f
+                Slider(
+                    value = proState.focusDistanceDiopters.coerceIn(0f, maxD),
+                    valueRange = 0f..maxD,
+                    onValueChange = { d -> onUpdatePro { it.copy(focusAuto = false, focusDistanceDiopters = d) } }
+                )
+            }
+            "Shutter" -> {
+                val ms = (proState.shutterNs / 1_000_000f).coerceIn(1f, 500f)
+                Slider(
+                    value = ms,
+                    valueRange = 1f..500f,
+                    onValueChange = { m -> onUpdatePro { it.copy(shutterAuto = false, shutterNs = (m * 1_000_000L).toLong()) } }
+                )
+            }
+        }
+
+        // Bottom OxygenOS Pro parameter strip: Reset | ISO | Shutter | Focus | WB
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            IconButton(
+                onClick = {
+                    onUpdatePro {
+                        it.copy(isoAuto = true, shutterAuto = true, focusAuto = true, wbAuto = true)
+                    }
+                },
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = "Reset Pro", tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+            ProParamPill(
+                label = "ISO",
+                value = if (proState.isoAuto) "AUTO" else "${proState.iso}",
+                selected = activeTab == "ISO",
+                onClick = { activeTab = "ISO" }
+            )
+            ProParamPill(
+                label = "Shutter",
+                value = if (proState.shutterAuto) "AUTO" else "1/${(1_000_000_000L / proState.shutterNs.coerceAtLeast(1L)).coerceAtLeast(1)}",
+                selected = activeTab == "Shutter",
+                onClick = { activeTab = "Shutter" }
+            )
+            ProParamPill(
+                label = "Focus",
+                value = if (proState.focusAuto) "AUTO" else "${"%.2f".format(proState.focusDistanceDiopters)}",
+                selected = activeTab == "Focus",
+                onClick = { activeTab = "Focus" }
+            )
+            ProParamPill(
+                label = "WB",
+                value = if (proState.wbAuto) "AUTO" else "${proState.wbKelvin}K",
+                selected = activeTab == "WB",
+                onClick = { activeTab = "WB" }
             )
         }
     }
 }
 
 @Composable
+private fun ProParamPill(label: String, value: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(value, color = if (selected) AccentYellow else Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = if (selected) AccentYellow else Color.Gray, fontSize = 9.sp)
+    }
+}
+
+@Composable
+fun MoreModesSheet(
+    availableModes: List<CameraMode>,
+    currentMode: CameraMode,
+    onSelectMode: (CameraMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val extraModes = availableModes.filter { !it.inMainCarousel }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xF50B0B0D))
+            .padding(20.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("MORE MODES", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val reducedMore = rememberReducedMotion()
+        extraModes.chunked(3).forEachIndexed { rowIdx, rowModes ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp)
+            ) {
+                rowModes.forEachIndexed { colIdx, m ->
+                    val selected = m == currentMode
+                    val idx = rowIdx * 3 + colIdx
+                    val tileAlpha = remember { Animatable(if (reducedMore) 1f else 0f) }
+                    val tileOffset = remember { Animatable(if (reducedMore) 0f else 18f) }
+                    LaunchedEffect(Unit) {
+                        if (!reducedMore) {
+                            delay(idx * 22L)
+                            tileAlpha.animateTo(1f, tween(MotionTokens.FastMs, easing = MotionTokens.FastOutSlowIn))
+                        }
+                    }
+                    LaunchedEffect(Unit) {
+                        if (!reducedMore) {
+                            delay(idx * 22L)
+                            tileOffset.animateTo(0f, MotionTokens.SmoothSettleSpring)
+                        }
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(64.dp)
+                            .graphicsLayer {
+                                alpha = tileAlpha.value
+                                translationY = tileOffset.value
+                            }
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) AccentYellow.copy(alpha = 0.2f) else Color(0xFF1A1A1E))
+                            .border(
+                                1.dp,
+                                if (selected) AccentYellow else Color.White.copy(alpha = 0.1f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable {
+                                onSelectMode(m)
+                                onDismiss()
+                            }
+                    ) {
+                        Text(
+                            text = m.label,
+                            color = if (selected) AccentYellow else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                repeat(3 - rowModes.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun BottomCaptureBar(
-    modes: List<CameraMode>,
     currentMode: CameraMode,
     isRecording: Boolean,
     isRecordingPaused: Boolean,
     lastSavedUri: Uri?,
-    iconRotation: Float,
+    quickShareEnabled: Boolean,
+    motionStateFlow: StateFlow<MotionState>,
+    showingMore: Boolean,
     onSelectMode: (CameraMode) -> Unit,
+    onToggleMore: () -> Unit,
     onShutter: () -> Unit,
+    onShutterLongPressStart: () -> Unit,
+    onShutterLongPressEnd: () -> Unit,
     onPauseResume: () -> Unit,
     onStillDuringVideo: () -> Unit,
     onFlipCamera: () -> Unit,
-    onOpenGallery: () -> Unit
+    onOpenGallery: () -> Unit,
+    onShareLastMedia: () -> Unit
 ) {
     val isVideoFamily = currentMode == CameraMode.VIDEO ||
         currentMode == CameraMode.SLOMO ||
         currentMode == CameraMode.TIMELAPSE
 
+    val motion by motionStateFlow.collectAsStateWithLifecycle()
+    val smoothRotation by rememberMotionRotation(motion.iconRotationDegrees)
+    val reducedMotion = rememberReducedMotion()
+    val mainTabs = listOf(CameraMode.NIGHT, CameraMode.VIDEO, CameraMode.PHOTO, CameraMode.PORTRAIT)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(bottom = 16.dp, top = 8.dp)
+            .background(Color.Black)
+            .padding(bottom = 22.dp, top = 8.dp)
     ) {
-        // Swipeable mode carousel
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp),
-            modifier = Modifier.fillMaxWidth()
+        // Main OxygenOS mode row: NIGHT | VIDEO | PHOTO | PORTRAIT | MORE
+        Row(
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
         ) {
-            items(modes) { mode ->
-                val selected = mode == currentMode
-                Text(
-                    text = mode.label,
-                    color = if (selected) Color(0xFFFFC107) else Color.White.copy(alpha = 0.7f),
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                    modifier = Modifier
-                        .clickable(enabled = !isRecording) { onSelectMode(mode) }
-                        .padding(vertical = 6.dp)
+            mainTabs.forEach { mode ->
+                val selected = mode == currentMode && !showingMore
+                ModeTabItem(
+                    label = mode.label,
+                    selected = selected,
+                    enabled = !isRecording,
+                    onClick = { onSelectMode(mode) }
                 )
             }
+            val moreSelected = showingMore || !currentMode.inMainCarousel
+            ModeTabItem(
+                label = if (!currentMode.inMainCarousel) currentMode.label else "MORE",
+                selected = moreSelected,
+                enabled = !isRecording,
+                onClick = onToggleMore
+            )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceEvenly,
             modifier = Modifier.fillMaxWidth()
         ) {
-            // Left: Last photo thumbnail or Pause/Resume during video
+            // Left: Last photo thumbnail (with pop-in spring & Quick-share swipe up) or Pause/Resume
             if (isRecording) {
                 IconButton(onClick = onPauseResume) {
                     Icon(
@@ -511,14 +1142,32 @@ fun BottomCaptureBar(
                     )
                 }
             } else {
+                val thumbScale = remember { Animatable(1f) }
+                LaunchedEffect(lastSavedUri) {
+                    if (lastSavedUri != null && !reducedMotion) {
+                        thumbScale.snapTo(0.76f)
+                        thumbScale.animateTo(1f, MotionTokens.TactileBounceSpring)
+                    }
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                        .graphicsLayer {
+                            scaleX = thumbScale.value
+                            scaleY = thumbScale.value
+                        }
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1E1E22))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
                         .clickable(enabled = lastSavedUri != null, onClick = onOpenGallery)
+                        .pointerInput(quickShareEnabled, lastSavedUri) {
+                            if (quickShareEnabled && lastSavedUri != null) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount < -24f) onShareLastMedia()
+                                }
+                            }
+                        }
                 ) {
                     Icon(
                         imageVector = Icons.Default.PhotoCamera,
@@ -526,37 +1175,70 @@ fun BottomCaptureBar(
                         tint = Color.White,
                         modifier = Modifier
                             .size(22.dp)
-                            .rotate(iconRotation)
+                            .graphicsLayer { rotationZ = smoothRotation }
                     )
                 }
             }
 
-            // Center: Large Shutter Button
+            // Center: Large Shutter Button with tactile squash-and-bounce & smooth record morph
+            val shutterInteraction = remember { MutableInteractionSource() }
+            val isPressed by shutterInteraction.collectIsPressedAsState()
+            val pressScale by animateFloatAsState(
+                targetValue = if (isPressed) 0.90f else 1f,
+                animationSpec = if (reducedMotion) tween(0) else MotionTokens.TactileBounceSpring,
+                label = "shutterPressScale"
+            )
+            val innerSize by animateDpAsState(
+                targetValue = if (isRecording) 30.dp else 62.dp,
+                animationSpec = tween(MotionTokens.StandardMs, easing = MotionTokens.FastOutSlowIn),
+                label = "shutterInnerSize"
+            )
+            val innerRadius by animateDpAsState(
+                targetValue = if (isRecording) 8.dp else 31.dp,
+                animationSpec = tween(MotionTokens.StandardMs, easing = MotionTokens.FastOutSlowIn),
+                label = "shutterInnerRadius"
+            )
             val innerColor by animateColorAsState(
                 targetValue = when {
                     isRecording -> Color(0xFFFF3B30)
-                    isVideoFamily -> Color(0xFFFF453A)
+                    isVideoFamily -> Color(0xFFFF3B30)
                     else -> Color.White
                 },
+                animationSpec = tween(MotionTokens.FastMs),
                 label = "shutterColor"
             )
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(76.dp)
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
                     .clip(CircleShape)
-                    .border(4.dp, Color.White, CircleShape)
-                    .clickable(onClick = onShutter)
+                    .border(3.5.dp, Color.White, CircleShape)
+                    .clickable(
+                        interactionSource = shutterInteraction,
+                        indication = null,
+                        onClick = onShutter
+                    )
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = onShutterLongPressEnd,
+                            onDragCancel = onShutterLongPressEnd,
+                            onVerticalDrag = { _, _ -> }
+                        )
+                    }
             ) {
                 Box(
                     modifier = Modifier
-                        .size(if (isRecording) 32.dp else 60.dp)
-                        .clip(if (isRecording) RoundedCornerShape(8.dp) else CircleShape)
+                        .size(innerSize)
+                        .clip(RoundedCornerShape(innerRadius))
                         .background(innerColor)
                 )
             }
 
-            // Right: Camera Flip or Still-During-Video
+            // Right: Camera Flip (with 180-deg spin) or Still-During-Video
             if (isRecording) {
                 IconButton(onClick = onStillDuringVideo) {
                     Icon(
@@ -567,18 +1249,83 @@ fun BottomCaptureBar(
                     )
                 }
             } else {
-                IconButton(onClick = onFlipCamera) {
+                var flipSpinCount by remember { mutableStateOf(0) }
+                val flipSpinDeg by animateFloatAsState(
+                    targetValue = flipSpinCount * 180f,
+                    animationSpec = if (reducedMotion) tween(0) else MotionTokens.SmoothSettleSpring,
+                    label = "flipSpin"
+                )
+                IconButton(
+                    onClick = {
+                        flipSpinCount++
+                        onFlipCamera()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E1E22))
+                ) {
                     Icon(
                         imageVector = Icons.Default.Cameraswitch,
                         contentDescription = "Flip Camera",
                         tint = Color.White,
                         modifier = Modifier
-                            .size(30.dp)
-                            .rotate(iconRotation)
+                            .size(24.dp)
+                            .graphicsLayer { rotationZ = smoothRotation + flipSpinDeg }
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModeTabItem(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val textColor by animateColorAsState(
+        targetValue = if (selected) AccentYellow else Color.White.copy(alpha = 0.72f),
+        animationSpec = tween(MotionTokens.FastMs),
+        label = "modeTabColor"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.06f else 1f,
+        animationSpec = MotionTokens.SnappySpring,
+        label = "modeTabScale"
+    )
+    val dotAlpha by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(MotionTokens.FastMs),
+        label = "modeTabDot"
+    )
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .width(14.dp)
+                .height(2.5.dp)
+                .graphicsLayer { alpha = dotAlpha }
+                .clip(CircleShape)
+                .background(AccentYellow)
+        )
     }
 }
 

@@ -138,6 +138,7 @@ class Camera2Controller(
     private var lastTrackMs = 0L
     private var dirtyLensStreak = 0
     private val isAnalyzing = AtomicBoolean(false)
+    private val rowScratch = ByteArray(analysisWidth)
 
     private val segmenter by lazy {
         val opts = SelfieSegmenterOptions.Builder()
@@ -472,7 +473,9 @@ class Camera2Controller(
         val builder = runCatching { device.createCaptureRequest(template) }.getOrNull() ?: return
         builder.addTarget(surface)
         if (!isRecording) {
-            analysisReader?.surface?.let { builder.addTarget(it) }
+            if (hasAnyActiveAnalyzer()) {
+                analysisReader?.surface?.let { builder.addTarget(it) }
+            }
         } else {
             mediaRecorder?.surface?.let { builder.addTarget(it) }
         }
@@ -780,8 +783,8 @@ class Camera2Controller(
         scope.launch(Dispatchers.IO) {
             mediaSaver.saveJpegOrHeifBytes(
                 bytes,
-                currentSettings.saveSubfolder,
-                currentSettings.heifEnabled,
+                currentSettings,
+                currentLens?.isFront == true,
                 pendingLocation
             )?.let { callbacks.onMediaSaved(it) }
         }
@@ -814,7 +817,7 @@ class Camera2Controller(
         val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         outBuf.rewind()
         outBmp.copyPixelsFromBuffer(outBuf)
-        mediaSaver.saveRgbaBitmap(outBmp, currentSettings.saveSubfolder, location)
+        mediaSaver.saveRgbaBitmap(outBmp, currentSettings, currentLens?.isFront == true, location)
             ?.let { callbacks.onMediaSaved(it) }
         outBmp.recycle()
     }
@@ -853,14 +856,14 @@ class Camera2Controller(
 
                     rgbaBuf.rewind()
                     bmp.copyPixelsFromBuffer(rgbaBuf)
-                    mediaSaver.saveRgbaBitmap(bmp, currentSettings.saveSubfolder, location)
+                    mediaSaver.saveRgbaBitmap(bmp, currentSettings, currentLens?.isFront == true, location)
                         ?.let { callbacks.onMediaSaved(it) }
                     bmp.recycle()
                 }
             }
             .addOnFailureListener {
                 scope.launch(Dispatchers.IO) {
-                    mediaSaver.saveRgbaBitmap(bmp, currentSettings.saveSubfolder, location)
+                    mediaSaver.saveRgbaBitmap(bmp, currentSettings, currentLens?.isFront == true, location)
                         ?.let { callbacks.onMediaSaved(it) }
                     bmp.recycle()
                 }
@@ -1013,12 +1016,45 @@ class Camera2Controller(
         return if (fps >= 60) (base * 1.45f).roundToInt() else base
     }
 
+    private fun hasAnyActiveAnalyzer(): Boolean {
+        val policy = currentThermal
+        val wantHist = currentMode == CameraMode.PRO && currentPro.showHistogram && policy.histogramFps > 0
+        val wantPeaking = (currentMode == CameraMode.PRO && currentPro.showPeaking) || currentMode == CameraMode.MACRO
+        val wantZebra = currentMode == CameraMode.PRO && currentPro.showZebra
+        val wantOverlay = (wantPeaking || wantZebra) && policy.allowPeakingAndZebra
+        val wantQr = currentSettings.qrScanningEnabled && policy.qrFps > 0
+        val wantDirty = currentSettings.dirtyLensWarningEnabled && policy.allowDirtyLensCheck
+        val wantTrack = currentSettings.focusLockEnabled
+        return wantHist || wantOverlay || wantQr || wantDirty || wantTrack
+    }
+
     private fun processAnalysisImage(image: Image) {
         if (!isAnalyzing.compareAndSet(false, true)) {
             image.close()
             return
         }
         try {
+            val now = System.currentTimeMillis()
+            val policy = currentThermal
+
+            val dueHist = currentMode == CameraMode.PRO && currentPro.showHistogram && policy.histogramFps > 0 &&
+                (now - lastHistMs >= 1000L / policy.histogramFps)
+            val wantPeaking = (currentMode == CameraMode.PRO && currentPro.showPeaking) ||
+                currentMode == CameraMode.MACRO
+            val wantZebra = currentMode == CameraMode.PRO && currentPro.showZebra
+            val dueOverlay = (wantPeaking || wantZebra) && policy.allowPeakingAndZebra &&
+                (now - lastOverlayMs >= 66L)
+            val dueQr = currentSettings.qrScanningEnabled && policy.qrFps > 0 &&
+                (now - lastQrMs >= 1000L / policy.qrFps)
+            val dueDirty = currentSettings.dirtyLensWarningEnabled && policy.allowDirtyLensCheck &&
+                (now - lastDirtyMs >= 3500L)
+            val dueTrack = currentSettings.focusLockEnabled && (now - lastTrackMs >= 50L)
+
+            if (!dueHist && !dueOverlay && !dueQr && !dueDirty && !dueTrack) {
+                image.close()
+                return
+            }
+
             val yPlane = image.planes[0]
             val yBuf = yPlane.buffer
             val rowStride = yPlane.rowStride
@@ -1029,8 +1065,14 @@ class Camera2Controller(
             if (rowStride == analysisWidth && pixelStride == 1) {
                 yBuf.rewind()
                 val limit = yBuf.remaining().coerceAtMost(bufferPool.lumaSize)
-                for (i in 0 until limit) {
-                    dst.put(yBuf.get(i))
+                val slice = yBuf.slice()
+                slice.limit(limit)
+                dst.put(slice)
+            } else if (pixelStride == 1) {
+                for (row in 0 until analysisHeight) {
+                    yBuf.position(row * rowStride)
+                    yBuf.get(rowScratch, 0, analysisWidth)
+                    dst.put(rowScratch, 0, analysisWidth)
                 }
             } else {
                 for (row in 0 until analysisHeight) {
@@ -1043,24 +1085,15 @@ class Camera2Controller(
             dst.rewind()
             image.close()
 
-            val now = System.currentTimeMillis()
-            val policy = currentThermal
-
             // 1. Histogram (Pro mode)
-            if (currentMode == CameraMode.PRO && currentPro.showHistogram && policy.histogramFps > 0) {
-                val interval = 1000L / policy.histogramFps
-                if (now - lastHistMs >= interval) {
-                    lastHistMs = now
-                    NativeEngine.nativeComputeHistogram(dst, bufferPool.lumaSize, bufferPool.histogramBins)
-                    callbacks.onHistogramUpdated(bufferPool.histogramBins)
-                }
+            if (dueHist) {
+                lastHistMs = now
+                NativeEngine.nativeComputeHistogram(dst, bufferPool.lumaSize, bufferPool.histogramBins)
+                callbacks.onHistogramUpdated(bufferPool.histogramBins)
             }
 
             // 2. Focus Peaking & Zebra (Pro & Macro)
-            val wantPeaking = (currentMode == CameraMode.PRO && currentPro.showPeaking) ||
-                currentMode == CameraMode.MACRO
-            val wantZebra = currentMode == CameraMode.PRO && currentPro.showZebra
-            if ((wantPeaking || wantZebra) && policy.allowPeakingAndZebra && now - lastOverlayMs >= 66L) {
+            if (dueOverlay) {
                 lastOverlayMs = now
                 bufferPool.overlayRgbaBuffer.rewind()
                 NativeEngine.nativeComputeOverlays(
@@ -1079,19 +1112,16 @@ class Camera2Controller(
             }
 
             // 3. QR code scanning (throttled; 0 CPU cost when disabled)
-            if (currentSettings.qrScanningEnabled && policy.qrFps > 0) {
-                val qrInterval = 1000L / policy.qrFps
-                if (now - lastQrMs >= qrInterval) {
-                    lastQrMs = now
-                    val decoded = NativeEngine.nativeDecodeQr(dst, analysisWidth, analysisHeight)
-                    if (!decoded.isNullOrEmpty()) {
-                        callbacks.onQrDetected(classifyQr(decoded))
-                    }
+            if (dueQr) {
+                lastQrMs = now
+                val decoded = NativeEngine.nativeDecodeQr(dst, analysisWidth, analysisHeight)
+                if (!decoded.isNullOrEmpty()) {
+                    callbacks.onQrDetected(classifyQr(decoded))
                 }
             }
 
             // 4. Dirty lens check (every ~3.5 seconds when enabled)
-            if (currentSettings.dirtyLensWarningEnabled && policy.allowDirtyLensCheck && now - lastDirtyMs >= 3500L) {
+            if (dueDirty) {
                 lastDirtyMs = now
                 val score = NativeEngine.nativeCheckDirtyLens(dst, analysisWidth, analysisHeight)
                 if (score > 0.68f) {
@@ -1105,7 +1135,7 @@ class Camera2Controller(
             }
 
             // 5. Focus Lock subject tracking
-            if (currentSettings.focusLockEnabled && now - lastTrackMs >= 50L) {
+            if (dueTrack) {
                 lastTrackMs = now
                 if (NativeEngine.nativeTrackSubject(dst, analysisWidth, analysisHeight, bufferPool.trackingRegion)) {
                     val cx = bufferPool.trackingRegion[0]

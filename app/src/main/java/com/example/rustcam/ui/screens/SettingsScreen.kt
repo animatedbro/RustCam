@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -23,6 +24,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,6 +40,11 @@ import androidx.compose.ui.unit.sp
 import com.example.rustcam.model.AudioMode
 import com.example.rustcam.model.CameraSettings
 import com.example.rustcam.model.DeviceCameraCapabilities
+import com.example.rustcam.model.GridType
+import com.example.rustcam.model.PhotoOrientationMode
+import com.example.rustcam.model.ShutterHoldAction
+import com.example.rustcam.model.VolumeButtonAction
+import com.example.rustcam.model.WatermarkMode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -45,6 +52,7 @@ fun SettingsScreen(
     settings: CameraSettings,
     capabilities: DeviceCameraCapabilities?,
     onUpdateSettings: ((CameraSettings) -> CameraSettings) -> Unit,
+    onResetDefaults: () -> Unit,
     onBack: () -> Unit
 ) {
     var showCameraInfo by remember { mutableStateOf(false) }
@@ -87,12 +95,54 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            SectionHeader("Capture & Sound")
+            SectionHeader("General")
+
+            Text("Watermark", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WatermarkMode.entries.forEach { wm ->
+                    FilterChip(
+                        selected = settings.watermarkMode == wm,
+                        onClick = { onUpdateSettings { it.copy(watermarkMode = wm) } },
+                        label = { Text(wm.label) }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Text("Grid and guides", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GridType.entries.forEach { g ->
+                    FilterChip(
+                        selected = settings.gridType == g,
+                        onClick = { onUpdateSettings { it.copy(gridType = g) } },
+                        label = { Text(g.label) }
+                    )
+                }
+            }
+
+            SettingSwitchRow(
+                title = "Level",
+                subtitle = "Gyroscope horizon alignment indicator",
+                checked = settings.showLevel,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(showLevel = v) } }
+            )
             SettingSwitchRow(
                 title = "Shutter sound",
                 subtitle = "Play shutter click on capture",
                 checked = settings.shutterSound,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(shutterSound = v) } }
+            )
+            SettingSwitchRow(
+                title = "Mirror selfie",
+                subtitle = "Flip front-camera photos horizontally",
+                checked = settings.mirrorSelfie,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(mirrorSelfie = v) } }
+            )
+            SettingSwitchRow(
+                title = "Add location tags",
+                subtitle = "Embed GPS coordinates in EXIF",
+                checked = settings.geotagEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(geotagEnabled = v) } }
             )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -121,9 +171,58 @@ fun SettingsScreen(
                 enabled = capabilities?.supportsHevcEncoder != false,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(hevcEnabled = v) } }
             )
+            SettingSwitchRow(
+                title = "High-res photo output",
+                subtitle = "Use full 50MP sensor instead of 12MP binned",
+                checked = settings.highResPhoto,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(highResPhoto = v) } }
+            )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SectionHeader("Rust Intelligence")
+            SectionHeader("Preserve settings")
+            SettingSwitchRow(
+                title = "Shooting mode & settings",
+                subtitle = "Remember mode, lens, flash, EV, grid & resolution",
+                checked = settings.preserveSettings,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(preserveSettings = v) } }
+            )
+            SettingSwitchRow(
+                title = "Filters & effects",
+                subtitle = "Keep last used color filter",
+                checked = settings.preserveFilters,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(preserveFilters = v) } }
+            )
+            SettingSwitchRow(
+                title = "Creative effects",
+                subtitle = "Keep Portrait aperture blur strength",
+                checked = settings.preserveCreativeEffects,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(preserveCreativeEffects = v) } }
+            )
+            SettingSwitchRow(
+                title = "Pro assistance",
+                subtitle = "Show ISO/shutter hints and histogram explanations",
+                checked = settings.proAssistanceEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(proAssistanceEnabled = v) } }
+            )
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            SectionHeader("Photo")
+            Text("Touch and hold shutter button", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ShutterHoldAction.entries.forEach { act ->
+                    FilterChip(
+                        selected = settings.shutterHoldAction == act,
+                        onClick = { onUpdateSettings { it.copy(shutterHoldAction = act) } },
+                        label = { Text(act.label) }
+                    )
+                }
+            }
+            SettingSwitchRow(
+                title = "Tap to capture",
+                subtitle = "Tap anywhere in the viewfinder to take a photo",
+                checked = settings.tapToCapture,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(tapToCapture = v) } }
+            )
             SettingSwitchRow(
                 title = "QR code scanning",
                 subtitle = "Throttled Rust rqrr decoder (0 CPU when off)",
@@ -131,26 +230,14 @@ fun SettingsScreen(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(qrScanningEnabled = v) } }
             )
             SettingSwitchRow(
-                title = "Focus Lock (subject tracking)",
-                subtitle = "Track tapped subject and update AF/AE regions",
-                checked = settings.focusLockEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(focusLockEnabled = v) } }
-            )
-            SettingSwitchRow(
-                title = "Dirty lens warning",
-                subtitle = "Alert when lens haze or smudges are detected",
-                checked = settings.dirtyLensWarningEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(dirtyLensWarningEnabled = v) } }
-            )
-            SettingSwitchRow(
-                title = "Pro mode assistance",
-                subtitle = "Show ISO/shutter hints and histogram explanations",
-                checked = settings.proAssistanceEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(proAssistanceEnabled = v) } }
+                title = "Portrait distortion correction",
+                subtitle = "Remove edge distortion when taking portraits",
+                checked = settings.portraitDistortionCorrection,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(portraitDistortionCorrection = v) } }
             )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SectionHeader("Audio Modes (Record without interrupting music)")
+            SectionHeader("Video & Audio (Record without interrupting music)")
             Text(
                 text = "RustCam never requests AudioFocus or enters communication mode, so Spotify/YouTube Music keep playing while you record.",
                 fontSize = 12.sp,
@@ -179,52 +266,52 @@ fun SettingsScreen(
                     }
                 }
             }
+            SettingSwitchRow(
+                title = "Focus lock",
+                subtitle = "Tap to lock focus on a subject and track as it moves",
+                checked = settings.focusLockEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(focusLockEnabled = v) } }
+            )
 
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            SectionHeader("Extras & Persistence")
-            SettingSwitchRow(
-                title = "Preserve settings",
-                subtitle = "Remember mode, lens, flash, EV, grid & resolution",
-                checked = settings.preserveSettings,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(preserveSettings = v) } }
-            )
-            SettingSwitchRow(
-                title = "Rule-of-thirds grid",
-                subtitle = "Show composition grid lines",
-                checked = settings.showGrid,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(showGrid = v) } }
-            )
-            SettingSwitchRow(
-                title = "Horizon level",
-                subtitle = "Gyroscope roll indicator",
-                checked = settings.showLevel,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(showLevel = v) } }
-            )
-            SettingSwitchRow(
-                title = "Geotag photos",
-                subtitle = "Embed GPS coordinates in EXIF",
-                checked = settings.geotagEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(geotagEnabled = v) } }
-            )
-            SettingSwitchRow(
-                title = "High-res photo output",
-                subtitle = "Use full sensor resolution (50MP) instead of 12MP binned",
-                checked = settings.highResPhoto,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(highResPhoto = v) } }
-            )
-
-            Text("Self-timer", fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+            SectionHeader("Handy features")
+            Text("Volume button action", fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0, 3, 5, 10).forEach { sec ->
+                VolumeButtonAction.entries.forEach { act ->
                     FilterChip(
-                        selected = settings.timerSeconds == sec,
-                        onClick = { onUpdateSettings { it.copy(timerSeconds = sec) } },
-                        label = { Text(if (sec == 0) "Off" else "${sec}s") }
+                        selected = settings.volumeButtonAction == act,
+                        onClick = { onUpdateSettings { it.copy(volumeButtonAction = act) } },
+                        label = { Text(act.label) }
                     )
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(6.dp))
+            Text("Photo orientation", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PhotoOrientationMode.entries.forEach { ori ->
+                    FilterChip(
+                        selected = settings.photoOrientationMode == ori,
+                        onClick = { onUpdateSettings { it.copy(photoOrientationMode = ori) } },
+                        label = { Text(ori.label) }
+                    )
+                }
+            }
+
+            SettingSwitchRow(
+                title = "Quick-share & edit",
+                subtitle = "Swipe up on the thumbnail to share immediately",
+                checked = settings.quickShareAndEdit,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(quickShareAndEdit = v) } }
+            )
+            SettingSwitchRow(
+                title = "Show dirty lens warning",
+                subtitle = "Alert when lens haze or smudges are detected",
+                checked = settings.dirtyLensWarningEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(dirtyLensWarningEnabled = v) } }
+            )
+
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -232,8 +319,16 @@ fun SettingsScreen(
                     .padding(vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("Camera info (hardware capabilities)", fontWeight = FontWeight.Medium)
+                Text("About Camera / Hardware info", fontWeight = FontWeight.Medium)
                 Text("Inspect >", color = MaterialTheme.colorScheme.primary)
+            }
+
+            TextButton(
+                onClick = onResetDefaults,
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF453A)),
+                modifier = Modifier.padding(vertical = 8.dp)
+            ) {
+                Text("Restore defaults", fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(24.dp))
         }
