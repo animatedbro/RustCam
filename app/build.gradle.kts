@@ -62,7 +62,7 @@ tasks.register<Exec>("buildRustNative") {
     commandLine(
         "cargo", "ndk",
         "-t", "arm64-v8a",
-        "-p", "29",
+        "--platform", "29",
         "-o", "../app/src/main/jniLibs",
         "build", "--release"
     )

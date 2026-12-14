@@ -55,8 +55,9 @@ jobs:
         working-directory: rust-engine
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
         run: |
-          cargo ndk -t arm64-v8a -p 29 -o ../app/src/main/jniLibs build --release
+          cargo ndk -t arm64-v8a --platform 29 -o ../app/src/main/jniLibs build --release
 
       - name: Set up Gradle 8.13
         uses: gradle/actions/setup-gradle@v6
