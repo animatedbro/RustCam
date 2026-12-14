@@ -22,7 +22,10 @@ import com.example.rustcam.ui.theme.rememberMotionRotation
 import com.example.rustcam.ui.theme.rememberReducedMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -561,12 +564,23 @@ fun FilterStrip(
                     }
                     .clickable { onSelectFilter(filter) }
             ) {
+                val swatchColors = when (filter) {
+                    PhotoFilter.ORIGINAL -> listOf(Color(0xFF3A3A40), Color(0xFF232328))
+                    PhotoFilter.FRESH -> listOf(Color(0xFF4CAF50), Color(0xFF81C784))
+                    PhotoFilter.VINTAGE -> listOf(Color(0xFFA1887F), Color(0xFF5D4037))
+                    PhotoFilter.CLEAR -> listOf(Color(0xFF4FC3F7), Color(0xFF0288D1))
+                    PhotoFilter.VIVID -> listOf(Color(0xFFFF7043), Color(0xFFAB47BC))
+                    PhotoFilter.WARM -> listOf(Color(0xFFFFB74D), Color(0xFFE65100))
+                    PhotoFilter.COOL -> listOf(Color(0xFF64B5F6), Color(0xFF1A237E))
+                    PhotoFilter.MONO -> listOf(Color(0xFFBDBDBD), Color(0xFF424242))
+                    PhotoFilter.BW -> listOf(Color(0xFFE0E0E0), Color(0xFF111111))
+                }
                 Box(
                     contentAlignment = Alignment.BottomCenter,
                     modifier = Modifier
                         .size(width = 58.dp, height = 52.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF28282E))
+                        .background(Brush.linearGradient(swatchColors))
                         .border(
                             width = if (selected) 2.dp else 1.dp,
                             color = borderColor,
@@ -618,25 +632,72 @@ fun ZoomChipsRow(
             exit = MotionTokens.bottomPanelExit(reduced)
         ) {
             if (activeLens != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .padding(horizontal = 24.dp, vertical = 4.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            ) {
-                Text("${"%.1f".format(zoomRatio)}x", color = AccentYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(10.dp))
-                Slider(
-                    value = zoomRatio.coerceIn(activeLens.minZoomRatio, activeLens.maxZoomRatio.coerceAtMost(10f)),
-                    valueRange = activeLens.minZoomRatio..activeLens.maxZoomRatio.coerceAtMost(10f),
-                    onValueChange = onSetZoomRatio,
-                    modifier = Modifier.width(180.dp)
-                )
-                IconButton(onClick = { showZoomDial = false }, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close Zoom", tint = Color.White, modifier = Modifier.size(14.dp))
+                val minZ = activeLens.minZoomRatio
+                val maxZ = activeLens.maxZoomRatio.coerceAtMost(10f).coerceAtLeast(minZ + 0.5f)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp, vertical = 4.dp)
+                        .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.width(230.dp)
+                    ) {
+                        Text(
+                            text = "${"%.1f".format(zoomRatio)}x",
+                            color = AccentYellow,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { showZoomDial = false }, modifier = Modifier.size(20.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Zoom", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    // OxygenOS ticked horizontal zoom ruler
+                    val frac = ((zoomRatio - minZ) / (maxZ - minZ)).coerceIn(0f, 1f)
+                    Canvas(
+                        modifier = Modifier
+                            .width(230.dp)
+                            .height(26.dp)
+                            .pointerInput(minZ, maxZ, zoomRatio) {
+                                detectHorizontalDragGestures { _, dragAmount ->
+                                    val deltaFrac = -dragAmount / size.width.toFloat().coerceAtLeast(1f)
+                                    val next = (zoomRatio + deltaFrac * (maxZ - minZ)).coerceIn(minZ, maxZ)
+                                    onSetZoomRatio(next)
+                                }
+                            }
+                    ) {
+                        val tickCount = 30
+                        val spacing = size.width / tickCount
+                        val centerX = size.width / 2f
+                        val shift = (frac - 0.5f) * size.width * 0.7f
+                        for (i in 0..tickCount) {
+                            val x = i * spacing - shift
+                            if (x in 0f..size.width) {
+                                val major = i % 5 == 0
+                                val tickH = if (major) size.height * 0.65f else size.height * 0.35f
+                                val top = (size.height - tickH) / 2f
+                                drawLine(
+                                    color = Color.White.copy(alpha = if (major) 0.85f else 0.4f),
+                                    start = Offset(x, top),
+                                    end = Offset(x, top + tickH),
+                                    strokeWidth = if (major) 2.5f else 1.5f
+                                )
+                            }
+                        }
+                        // Center yellow indicator needle
+                        drawLine(
+                            color = Color(0xFFFFC107),
+                            start = Offset(centerX, 0f),
+                            end = Offset(centerX, size.height),
+                            strokeWidth = 4f
+                        )
+                    }
                 }
-            }
             }
         }
 
@@ -839,16 +900,9 @@ private fun ProControlDeck(
             .background(Color.Black.copy(alpha = 0.7f))
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
-        if (proAssistance) {
-            Text(
-                text = "Hint: Tap ISO, Shutter, Focus, or WB below to tune; tap again to reset Auto.",
-                color = Color(0xFF00E5FF),
-                fontSize = 10.sp,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-        }
+        val distinctLenses = remember(rearLenses) { rearLenses.distinctBy { it.role } }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(rearLenses) { lens ->
+            items(distinctLenses) { lens ->
                 FilterChip(
                     selected = activeLens?.cameraId == lens.cameraId,
                     onClick = { onSelectLens(lens) },

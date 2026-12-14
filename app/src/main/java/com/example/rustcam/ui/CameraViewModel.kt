@@ -120,6 +120,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private var primarySurface: Surface? = null
     private var secondarySurface: Surface? = null
+    private var quickMainLens: LensInfo? = null
+    private var lastOpenedKey: String? = null
     private var recordingTimerJob: Job? = null
     private var countdownJob: Job? = null
     private var burstJob: Job? = null
@@ -186,6 +188,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
+        // Fast-path lens (< 5ms) so SurfaceView opens the camera immediately without waiting for full discovery
+        quickMainLens = CameraCapabilityDiscovery.quickMainLens(application)
+        quickMainLens?.let { qm ->
+            _uiState.value = _uiState.value.copy(activeLens = qm)
+        }
+
         viewModelScope.launch(Dispatchers.Default) {
             val caps = CameraCapabilityDiscovery.discover(application)
             val modes = buildAvailableModes(caps)
@@ -238,6 +246,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onPause() {
         thermalMonitor.stop()
         sensorMonitor.stop()
+        lastOpenedKey = null
         controller.closeCamera()
     }
 
@@ -295,13 +304,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.setZoomRatio(clamped)
     }
 
-    fun setEvSteps(steps: Int) {
+    fun setEvSteps(steps: Int, persist: Boolean = true) {
         val lens = _uiState.value.activeLens ?: return
         val clamped = steps.coerceIn(lens.aeCompensationRange.lower, lens.aeCompensationRange.upper)
-        viewModelScope.launch {
-            settingsRepo.update { it.copy(lastEvSteps = clamped) }
-        }
+        _uiState.value = _uiState.value.copy(
+            settings = _uiState.value.settings.copy(lastEvSteps = clamped)
+        )
         controller.setEvSteps(clamped)
+        if (persist) {
+            viewModelScope.launch {
+                settingsRepo.update { it.copy(lastEvSteps = clamped) }
+            }
+        }
     }
 
     fun tapToFocus(normX: Float, normY: Float, lockAeAf: Boolean) {
@@ -420,13 +434,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun reopenActiveCamera(explicitLens: LensInfo? = null) {
-        val caps = _uiState.value.capabilities ?: return
         val surface = primarySurface ?: return
         val mode = _uiState.value.currentMode
+        val caps = _uiState.value.capabilities
 
-        val lens = explicitLens ?: resolveLensForMode(caps, mode, _uiState.value.useFrontCamera) ?: return
+        val lens = explicitLens
+            ?: (if (caps != null) resolveLensForMode(caps, mode, _uiState.value.useFrontCamera) else quickMainLens)
+            ?: return
+
+        val key = "${lens.cameraId}|${mode.name}|${System.identityHashCode(surface)}|${System.identityHashCode(secondarySurface)}"
+        if (key == lastOpenedKey) return
+        lastOpenedKey = key
+
         _uiState.value = _uiState.value.copy(activeLens = lens, zoomRatio = 1.0f)
-        controller.openCamera(lens, mode, surface, secondarySurface, caps)
+        val effectiveCaps = caps ?: DeviceCameraCapabilities(
+            lenses = listOf(lens),
+            concurrentPairs = emptyList(),
+            supportsHevcEncoder = true,
+            supportsHlg10Encoder = false,
+            videoProfiles = emptyList(),
+            slomoFpsOptions = emptyList(),
+            hardwareSummaryLines = emptyList()
+        )
+        controller.openCamera(lens, mode, surface, secondarySurface, effectiveCaps)
     }
 
     private fun resolveLensForMode(
@@ -439,9 +469,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val rear = caps.lenses.filter { !it.isFront }
         return when (mode) {
-            CameraMode.ULTRAWIDE -> rear.firstOrNull { it.role == LensRole.ULTRAWIDE }
-            CameraMode.TELESCOPE -> rear.firstOrNull { it.role == LensRole.TELEPHOTO }
-            CameraMode.MACRO -> rear.maxByOrNull { it.minFocusDistanceDiopters }
+            CameraMode.ULTRAWIDE -> rear.firstOrNull { it.role == LensRole.ULTRAWIDE && it.isOpenableDirectly }
+                ?: rear.firstOrNull { it.role == LensRole.ULTRAWIDE }
+            CameraMode.TELESCOPE -> rear.firstOrNull { it.role == LensRole.TELEPHOTO && it.isOpenableDirectly }
+                ?: rear.firstOrNull { it.role == LensRole.TELEPHOTO }
+            CameraMode.MACRO -> rear.firstOrNull { it.cameraId != "0" && it.minFocusDistanceDiopters >= 8f }
+                ?: rear.firstOrNull { it.role == LensRole.ULTRAWIDE && it.minFocusDistanceDiopters > 0f }
+                ?: rear.maxByOrNull { it.minFocusDistanceDiopters }
             else -> rear.firstOrNull { it.role == LensRole.MAIN && !it.isPhysical }
                 ?: rear.firstOrNull { it.role == LensRole.MAIN }
                 ?: rear.firstOrNull()

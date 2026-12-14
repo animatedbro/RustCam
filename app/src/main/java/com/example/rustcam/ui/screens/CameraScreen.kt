@@ -18,6 +18,9 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -263,8 +266,11 @@ fun CameraScreen(
                     .fillMaxWidth()
                     .aspectRatio(animatedAr)
                     .clip(RoundedCornerShape(4.dp))
+                    .clipToBounds()
             } else {
-                Modifier.fillMaxSize()
+                Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
             }
 
             Box(
@@ -362,21 +368,34 @@ fun CameraScreen(
                         )
                     }
                 } else {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceView(ctx).apply {
-                                holder.addCallback(object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(h: SurfaceHolder) {
-                                        primarySurface = h.surface
-                                        viewModel.attachSurfaces(h.surface, secondarySurface)
-                                    }
-                                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h2: Int) = Unit
-                                    override fun surfaceDestroyed(h: SurfaceHolder) { primarySurface = null }
-                                })
-                            }
-                        },
+                    // Keep SurfaceView locked to camera sensor stream ratio (center-crop, never stretch)
+                    val streamAr = if (isVideoFamily) 9f / 16f else 3f / 4f
+                    BoxWithConstraints(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier.fillMaxSize()
-                    )
+                    ) {
+                        val containerAr = if (maxHeight.value > 0f) maxWidth.value / maxHeight.value else streamAr
+                        val (svWidth, svHeight) = if (containerAr < streamAr) {
+                            (maxHeight * streamAr) to maxHeight
+                        } else {
+                            maxWidth to (maxWidth / streamAr)
+                        }
+                        AndroidView(
+                            factory = { ctx ->
+                                SurfaceView(ctx).apply {
+                                    holder.addCallback(object : SurfaceHolder.Callback {
+                                        override fun surfaceCreated(h: SurfaceHolder) {
+                                            primarySurface = h.surface
+                                            viewModel.attachSurfaces(h.surface, secondarySurface)
+                                        }
+                                        override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, h2: Int) = Unit
+                                        override fun surfaceDestroyed(h: SurfaceHolder) { primarySurface = null }
+                                    })
+                                }
+                            },
+                            modifier = Modifier.requiredSize(svWidth, svHeight)
+                        )
+                    }
 
                     if (state.currentMode == CameraMode.DUAL_VIEW) {
                         AndroidView(
@@ -411,7 +430,7 @@ fun CameraScreen(
                     motionStateFlow = viewModel.motionState,
                     focusReticle = state.focusReticle,
                     evSteps = state.settings.lastEvSteps,
-                    onEvDelta = { delta -> viewModel.setEvSteps(state.settings.lastEvSteps + delta) },
+                    onEvDelta = { delta -> viewModel.setEvSteps(state.settings.lastEvSteps + delta, persist = false) },
                     overlayFrameFlow = viewModel.overlayFrame,
                     showHistogram = state.currentMode == CameraMode.PRO && state.proState.showHistogram,
                     histogramFlow = viewModel.histogram,
@@ -437,8 +456,8 @@ fun CameraScreen(
                         color = Color(0xFFFFC107),
                         fontSize = 11.sp,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(top = 8.dp)
                             .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                             .padding(horizontal = 8.dp, vertical = 2.dp)
                     )

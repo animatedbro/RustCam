@@ -24,6 +24,28 @@ import kotlin.math.hypot
 
 object CameraCapabilityDiscovery {
 
+    /**
+     * Ultra-fast (< 5ms) lookup of the primary rear camera so live preview can open
+     * immediately on cold start without waiting for full multi-camera/codec enumeration.
+     */
+    fun quickMainLens(context: Context): LensInfo? {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val ids = runCatching { manager.cameraIdList }.getOrDefault(emptyArray())
+        val primaryId = if (ids.contains("0")) "0" else ids.firstOrNull() ?: return null
+        val chars = runCatching { manager.getCameraCharacteristics(primaryId) }.getOrNull() ?: return null
+        val facing = chars.get(CameraCharacteristics.LENS_FACING)
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val isLogical = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
+        return buildLensInfo(
+            cameraId = primaryId,
+            logicalParentId = null,
+            isPhysical = !isLogical,
+            isOpenableDirectly = true,
+            isFront = facing == CameraCharacteristics.LENS_FACING_FRONT,
+            chars = chars
+        )
+    }
+
     fun discover(context: Context): DeviceCameraCapabilities {
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val lenses = mutableListOf<LensInfo>()
@@ -31,6 +53,7 @@ object CameraCapabilityDiscovery {
         val seenIds = mutableSetOf<String>()
 
         val cameraIds = runCatching { manager.cameraIdList }.getOrDefault(emptyArray())
+        val openableSet = cameraIds.toHashSet()
         for (id in cameraIds) {
             val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
             val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
@@ -44,6 +67,7 @@ object CameraCapabilityDiscovery {
                     cameraId = id,
                     logicalParentId = null,
                     isPhysical = !isLogical,
+                    isOpenableDirectly = openableSet.contains(id),
                     isFront = isFront,
                     chars = chars
                 )
@@ -58,6 +82,7 @@ object CameraCapabilityDiscovery {
                             cameraId = pid,
                             logicalParentId = id,
                             isPhysical = true,
+                            isOpenableDirectly = openableSet.contains(pid),
                             isFront = isFront,
                             chars = pChars
                         )
@@ -115,6 +140,7 @@ object CameraCapabilityDiscovery {
         cameraId: String,
         logicalParentId: String?,
         isPhysical: Boolean,
+        isOpenableDirectly: Boolean,
         isFront: Boolean,
         chars: CameraCharacteristics
     ): LensInfo {
@@ -182,6 +208,7 @@ object CameraCapabilityDiscovery {
             cameraId = cameraId,
             logicalParentId = logicalParentId,
             isPhysical = isPhysical,
+            isOpenableDirectly = isOpenableDirectly,
             isFront = isFront,
             role = role,
             focalLengthMm = focalMm,

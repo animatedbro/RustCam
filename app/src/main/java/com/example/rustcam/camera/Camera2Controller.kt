@@ -204,12 +204,17 @@ class Camera2Controller(
         currentMode = mode
         currentZoomRatio = 1.0f.coerceIn(lens.minZoomRatio, lens.maxZoomRatio)
 
-        val sameDevice = cameraDevice?.id == lens.cameraId && cameraDevice != null
+        val targetDeviceId = if (lens.isOpenableDirectly || lens.logicalParentId == null) {
+            lens.cameraId
+        } else {
+            lens.logicalParentId
+        }
+        val sameDevice = cameraDevice?.id == targetDeviceId && cameraDevice != null
         currentLens = lens
         currentChars = runCatching { cameraManager.getCameraCharacteristics(lens.cameraId) }.getOrNull()
 
         if (sameDevice && mode != CameraMode.DUAL_VIEW) {
-            // Fast warm mode switch without reopening the camera hardware
+            // Fast warm mode/lens switch without reopening the camera hardware
             closeSecondaryCamera()
             recreateSession()
             return
@@ -219,7 +224,7 @@ class Camera2Controller(
 
         try {
             cameraManager.openCamera(
-                lens.cameraId,
+                targetDeviceId,
                 cameraExecutor,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(device: CameraDevice) {
@@ -352,8 +357,13 @@ class Camera2Controller(
             }, analysisHandler)
         }
 
+        val physicalSubId = if (!lens.isOpenableDirectly && lens.logicalParentId != null) lens.cameraId else null
         val outputs = mutableListOf<OutputConfiguration>()
-        val previewCfg = OutputConfiguration(surface)
+        val previewCfg = OutputConfiguration(surface).apply {
+            if (physicalSubId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setPhysicalCameraId(physicalSubId)
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             currentSettings.tenBitHlg &&
             lens.supportsHlg10 &&
@@ -362,7 +372,11 @@ class Camera2Controller(
             previewCfg.dynamicRangeProfile = DynamicRangeProfiles.HLG10
         }
         outputs += previewCfg
-        outputs += OutputConfiguration(analysisReader!!.surface)
+        outputs += OutputConfiguration(analysisReader!!.surface).apply {
+            if (physicalSubId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setPhysicalCameraId(physicalSubId)
+            }
+        }
 
         if (currentMode == CameraMode.SLOMO) {
             val hsEntry = lens.highSpeedSizes.firstOrNull { (_, rng) ->
@@ -402,7 +416,11 @@ class Camera2Controller(
                 handleCapturedJpeg(img)
             }, analysisHandler)
         }
-        outputs += OutputConfiguration(jpegReader!!.surface)
+        outputs += OutputConfiguration(jpegReader!!.surface).apply {
+            if (physicalSubId != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                setPhysicalCameraId(physicalSubId)
+            }
+        }
 
         if (currentMode == CameraMode.PRO && currentPro.rawDng && lens.supportsRaw) {
             val rawSize = currentChars
@@ -604,6 +622,30 @@ class Camera2Controller(
             }
             builder.set(CaptureRequest.CONTROL_AF_MODE, afMode)
         }
+
+        // Keep preview & video frame rate smooth instead of dropping to 15fps
+        val fpsRanges = currentChars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        if (fpsRanges != null && fpsRanges.isNotEmpty()) {
+            val targetFps = if (currentMode == CameraMode.VIDEO) currentSettings.lastVideoFps.fps else 30
+            val bestRange = fpsRanges
+                .filter { it.upper >= targetFps && it.lower >= 24 }
+                .minByOrNull { it.upper - it.lower }
+                ?: fpsRanges.maxByOrNull { it.upper }
+            if (bestRange != null) {
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
+            }
+        }
+
+        // Hardware color effect for Mono / B&W filters when supported
+        val availEffects = currentChars?.get(CameraCharacteristics.CONTROL_AVAILABLE_EFFECTS)
+        if (availEffects != null) {
+            val wantMono = currentSettings.activeFilter.name == "MONO" || currentSettings.activeFilter.name == "BW"
+            if (wantMono && availEffects.contains(CameraMetadata.CONTROL_EFFECT_MODE_MONO)) {
+                builder.set(CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_MONO)
+            } else if (availEffects.contains(CameraMetadata.CONTROL_EFFECT_MODE_OFF)) {
+                builder.set(CaptureRequest.CONTROL_EFFECT_MODE, CameraMetadata.CONTROL_EFFECT_MODE_OFF)
+            }
+        }
     }
 
     private fun kelvinToRggb(kelvin: Int): RggbChannelVector {
@@ -617,6 +659,21 @@ class Camera2Controller(
     fun setZoomRatio(ratio: Float) {
         val lens = currentLens ?: return
         currentZoomRatio = ratio.coerceIn(lens.minZoomRatio, lens.maxZoomRatio)
+        // Trigger an active AF lock/refocus cycle on the tapped region
+        val device = cameraDevice
+        val session = captureSession
+        val surface = previewSurface
+        if (device != null && session != null && surface != null) {
+            runCatching {
+                val trig = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(surface)
+                    applyCommonRequestParams(this)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                }
+                session.capture(trig.build(), null, cameraHandler)
+            }
+        }
         applyRepeatingRequest()
     }
 

@@ -146,6 +146,7 @@ data class LensInfo(
     val cameraId: String,
     val logicalParentId: String?,
     val isPhysical: Boolean,
+    val isOpenableDirectly: Boolean = true,
     val isFront: Boolean,
     val role: LensRole,
     val focalLengthMm: Float,

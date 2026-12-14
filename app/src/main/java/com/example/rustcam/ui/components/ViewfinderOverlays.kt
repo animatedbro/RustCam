@@ -263,34 +263,47 @@ fun ViewfinderOverlays(
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Spacer(Modifier.width(10.dp))
+                // OxygenOS-style vertical brightness (EV) slider track
+                val evNorm = ((evSteps.coerceIn(-12, 12) + 12) / 24f)
+                val trackHeightDp = 96.dp
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .width(28.dp)
+                        .height(trackHeightDp)
                         .pointerInput(evSteps) {
                             var accum = 0f
                             detectVerticalDragGestures { _, dragAmount ->
                                 accum -= dragAmount
-                                if (abs(accum) > 22f) {
-                                    val stepDelta = if (accum > 0) 1 else -1
-                                    accum = 0f
-                                    onEvDelta(stepDelta)
+                                if (abs(accum) > 10f) {
+                                    val stepDelta = (accum / 10f).toInt()
+                                    if (stepDelta != 0) {
+                                        accum -= stepDelta * 10f
+                                        onEvDelta(stepDelta)
+                                    }
                                 }
                             }
                         }
                 ) {
+                    // Thin vertical track line
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(trackHeightDp - 16.dp)
+                            .background(Color.White.copy(alpha = 0.45f), RoundedCornerShape(1.dp))
+                    )
+                    // Moving Sun icon along track
+                    val offsetYDp = ((0.5f - evNorm) * 76f).dp
                     Icon(
                         imageVector = Icons.Default.WbSunny,
-                        contentDescription = "Exposure",
+                        contentDescription = "Brightness",
                         tint = Color(0xFFFFC107),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (evSteps >= 0) "+$evSteps" else "$evSteps",
-                        color = Color.White,
-                        fontSize = 10.sp
+                        modifier = Modifier
+                            .offset(y = offsetYDp)
+                            .size(18.dp)
+                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                            .padding(2.dp)
                     )
                 }
             }
