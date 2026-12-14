@@ -13,11 +13,20 @@ android {
         applicationId = "com.example.rustcam"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as? String) ?: "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        create("consistent") {
+            storeFile = file("rustcam-signing.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "rustcam123"
+            keyAlias = System.getenv("KEY_ALIAS") ?: "rustcam"
+            keyPassword = System.getenv("KEY_PASSWORD") ?: "rustcam123"
         }
     }
 
@@ -25,14 +34,15 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = signingConfigs.getByName("consistent")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Unsigned release APK for CI; debug APK is debug-signed for direct install
         }
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("consistent")
         }
     }
 
